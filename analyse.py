@@ -60,31 +60,50 @@ def build_serps(records: list[dict]) -> dict:
     Uses the LAST seen page data per combo (later pages append).
     Also reconstructs full result list across pages.
     """
-    # First pass: collect all pages
+    # =========================================================================
+    # STEP 1: First Pass — Bikhre hue raw records ko organize karna
+    # Structure: pages[day][store_id][keyword][page_num] = raw_page_data
+    # =========================================================================
     pages: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     for rec in records:
         day, store, kw, page = rec["day"], rec["store_id"], rec["keyword"], rec["page"]
         pages[day][store][kw][page] = rec
 
-    # Second pass: stitch pages
+    # =========================================================================
+    # STEP 2: Second Pass — Pages ko jodna (Stitching) & Cleanup
+    # -------------------------------------------------------------------------
+    # DATA FLOW IN NESTED ITEMS:
+    # 1. pages.items()  -> (day="2026-11-05", stores={"S01": ..., "S02": ...})
+    # 2. stores.items() -> (store="S01", kws={"protein bar": ..., "oats": ...})
+    # 3. kws.items()    -> (kw="protein bar", page_map={1: page1_json, 2: page2_json, 3: page3_json})
+    # =========================================================================
     serps: dict = defaultdict(lambda: defaultdict(dict))
+    
     for day, stores in pages.items():
         for store, kws in stores.items():
             for kw, page_map in kws.items():
-                # trust total from page 1 (most reliable)
+                
+                # --- A. Total results count uthana (Page 1 se) ---
                 p1 = page_map.get(1, {})
                 total = p1.get("total", 0)
+                
+                # --- B. Saare pages (1, 2, 3) ke products ko ek lambi list mein jodna ---
                 all_results = []
-                for pg in sorted(page_map):
+                for pg in sorted(page_map):  # pg = 1, fir 2, fir 3
                     all_results.extend(page_map[pg].get("results", []))
-                # De-duplicate by position (keep first seen)
+                
+                # --- C. Deduplication: Agar API glitch se same position/rank repeat ho jaye ---
+                # Example: Page 1 aur Page 2 dono pe galti se pos=8 aa gaya toh ek hi rakho
                 seen_pos = set()
                 deduped = []
                 for r in all_results:
-                    if r["position"] not in seen_pos:
+                    if r["position"] not in seen_pos:  # r["position"] hi shelf pe Product ka Rank hai!
                         seen_pos.add(r["position"])
                         deduped.append(r)
+                
+                # --- D. Final SERP screen save karo (Poora 1 to 24 slots ka view) ---
                 serps[day][store][kw] = {"total": total, "results": deduped}
+                
     return serps
 
 
