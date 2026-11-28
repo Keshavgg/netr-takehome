@@ -20,6 +20,7 @@ Key metrics computed
 
 import json
 import os
+import urllib.request
 from collections import defaultdict
 from pathlib import Path
 
@@ -30,13 +31,32 @@ REPORT_OUT = Path("reports/daily_summary.md")
 
 BRAND = "Peakfuel"
 TOP_N = 8  # "first screen"
+BASE_URL = "http://127.0.0.1:8765"
 
-# Monthly searches per keyword (matches mock server)
-MONTHLY_SEARCHES = {
+# Fallback cache in case the mock server is offline during offline analysis
+FALLBACK_MONTHLY_SEARCHES = {
     "protein bar": 92000, "peanut butter": 71000, "oats": 64000, "muesli": 38000,
     "whey protein": 33000, "dark chocolate": 29000, "granola": 18000, "energy bar": 16000,
     "protein cookies": 9000, "trail mix": 7000, "protein shake": 6500, "matcha powder": 2400,
 }
+
+
+def fetch_monthly_searches() -> dict[str, int]:
+    """Dynamically fetches keyword search volumes from QuickShelf /v1/keywords API,
+
+    with fallback to static mapping if offline.
+    """
+    try:
+        req = urllib.request.Request(f"{BASE_URL}/v1/keywords", headers={"User-Agent": "Peakfuel-Analyser/1.0"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read())
+            return {k["keyword"]: k["monthly_searches"] for k in data.get("keywords", [])}
+    except Exception as e:
+        print(f"Note: Could not reach live /v1/keywords API ({e}). Using cached search volumes.")
+        return FALLBACK_MONTHLY_SEARCHES
+
+
+MONTHLY_SEARCHES = fetch_monthly_searches()
 
 
 def pos_discount(pos: int) -> float:
@@ -53,7 +73,7 @@ def load_raw() -> list[dict]:
                 records.append(json.loads(line))
     return records
 
-
+#pruning data
 def build_serps(records: list[dict]) -> dict:
     """
     Returns nested dict: serps[day][store][keyword] = {total, results: [...]}
