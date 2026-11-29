@@ -1,5 +1,6 @@
 data/raw_results.jsonl
 data/metrics.json
 data/keyword_store.json
+data/*.db*
 __pycache__/
 *.pyc

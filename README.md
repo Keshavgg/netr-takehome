@@ -1,108 +1,75 @@
-# Peakfuel — QuickShelf Analytics
+# Netr Founding Engineer Take-Home — Peakfuel QuickShelf Pipeline (Part 2)
 
-**Netr Founding Engineer Take-Home** | Keshav Jindal | Deadline: Nov 30 2026
-
----
-
-## What this does
-
-Crawls the QuickShelf mock API (14 days × 12 stores × 12 keywords × up to 3 pages) and produces daily brand-visibility analytics for **Peakfuel**, answering the four questions a brand manager asks every morning:
-
-1. **How visible were we yesterday, and is it going up or down?** → Weighted Visibility Score (WVS), day-over-day trend
-2. **Where did we lose ground?** → keyword × store position breakdown, ranked by search volume
-3. **Is that because of a competitor, our ads, or stock?** → organic/sponsored split, top competitor per keyword
-4. **Is anything out of stock that shouldn't be?** → OOS flags per keyword × store
+Built with **Python 3.10+ standard library only** (`sqlite3`, `http.server`, `urllib`, `concurrent.futures`) — **zero `pip install` required**.
 
 ---
 
-## Quick start
+## How to Run
 
+### 1. Start the QuickShelf Mock Platform
 ```bash
-# 1. Start the mock server (Python 3.10+, stdlib only)
-python quickshelf_mock.py          # → http://127.0.0.1:8765
-
-# 2. Crawl all data (in a new terminal)
-python crawler.py                  # writes data/raw_results.jsonl
-
-# 3. Analyse and generate report
-python analyse.py                  # writes data/metrics.json + reports/daily_summary.md
-
-# 4. View the report
-cat reports/daily_summary.md
+python3 quickshelf_mock.py
+# Serves http://127.0.0.1:8765
 ```
 
-No third-party dependencies. Pure Python 3.10+.
-
----
-
-## Project structure
-
+### 2. Run the Resumable Crawler
+In a second terminal:
+```bash
+python3 crawler.py
+# Persists checkpoints and SERP rows into data/quickshelf.db
 ```
-.
-├── quickshelf_mock.py     # Mock server (provided)
-├── QUICKSHELF_API.md      # API reference (provided)
-├── BACKGROUND.md          # Brand context (provided)
-│
-├── crawler.py             # Resilient API crawler
-├── analyse.py             # Metrics engine + report generator
-├── README.md              # This file
-│
-├── data/
-│   ├── raw_results.jsonl  # Raw page-level crawl output (generated)
-│   ├── metrics.json       # Daily aggregate metrics per brand (generated)
-│   └── keyword_store.json # Keyword × store breakdown (generated)
-│
-└── reports/
-    └── daily_summary.md   # Morning brief (generated)
+**Test kill & resume:** Press `Ctrl+C` (or `kill`) halfway through, then run `python3 crawler.py` again. It reads `crawl_state` in `data/quickshelf.db` and resumes strictly from remaining pending/partial combos without re-fetching completed ones.
+
+### 3. Run Data Quality & Trust Checks + CLI Summary
+```bash
+python3 checks.py    # Outputs JSON trust report & unmeasured gaps
+python3 analyse.py   # Computes metrics & writes reports/daily_summary.md
 ```
 
----
-
-## Design decisions
-
-### Metric: Weighted Visibility Score (WVS)
-
-> WVS = Σ_keyword [ monthly_searches_k × Σ_store_appearances( 1 / position ) ]
-
-- **Why position-discounted?** Position 1 is worth far more than position 20. Using `1/pos` is a simple, interpretable discount that matches how the brief describes shopper behaviour ("products the shopper never sees almost never get bought").
-- **Why search-volume-weighted?** Losing rank on "protein bar" (92k searches/month) is 38× worse than losing rank on "matcha powder" (2.4k). A flat average hides this.
-- **Organic vs Sponsored split is always kept separate.** A brand that only shows up in sponsored slots loses visibility the day the budget stops.
-
-### Crawler resilience
-
-| Problem | Handling |
-|---------|----------|
-| 429 rate-limit | Read `Retry-After` header, global pause, retry |
-| 500 / 502 errors | Exponential back-off, up to 5 retries |
-| Soft empty (200 OK, empty results) | Logged; `total` field determines if truly empty vs error |
-| `total` field missing | Record flagged, combo skipped |
-| Slow store (8s timeout) | `timeout=15` on each request |
-| Concurrency | 4 threads — stays comfortably below the 12 req/s bucket |
-
-### Data quality principle
-
-> **A number they can't trust is worse than no number. If something wasn't measured, say so. Never show it as zero.**
-
-Missing combos (from server errors or dropped requests) are counted and reported in the daily brief. They are never imputed as zero.
+### 4. Start the Morning Brief Web App & Ask-Box
+Provide an LLM API key via environment variable (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, or `LLM_API_KEY`):
+```bash
+export GEMINI_API_KEY="your-key-here"   # or OPENAI_API_KEY / ANTHROPIC_API_KEY
+python3 server.py --port 8000
+```
+Open **http://127.0.0.1:8000** in your browser.
+*(If no API key is set, the Ask-Box still runs a deterministic read-only SQL fallback against `quickshelf.db` and displays the verified rows.)*
 
 ---
 
-## Key findings from the data
+## Architecture & Main Choices
 
-After running the full crawl and analysis, the report at `reports/daily_summary.md` contains:
-
-- Peakfuel's WVS trend over 14 days (Nov 1–14)
-- Organic vs sponsored visibility split
-- Keywords where Peakfuel lost ground, ranked by search volume
-- Out-of-stock alerts
-- Full competitor ranking by WVS
+| Component | Choice | Why |
+|-----------|--------|-----|
+| **Storage (`storage.py`)** | SQLite (`data/quickshelf.db`) in **WAL mode** | Zero-setup, single-file relational DB; WAL allows `server.py` / `checks.py` to read concurrently while `crawler.py` writes checkpoints. |
+| **Crawler (`crawler.py`)** | `ThreadPoolExecutor(4)` + global `Retry-After` pause lock + soft-error retries | Stays comfortably under the 12 req/s token bucket, handles 500/502s with exponential backoff, and retries silent `200 OK` responses missing the `total` field. |
+| **Visibility Metric (`analyse.py`)** | `WVS = Σ [monthly_searches × (1 / position)]`, split **Organic vs Sponsored** | Captures both search demand ("protein bar" 92k vs "matcha powder" 2.4k) and screen decay (pos 1 = 1.0, pos 20 = 0.05), while keeping earned vs paid visibility strictly separate. |
+| **Trust Gate (`checks.py`)** | Explicit pre-display audit (`TRUSTED` / `TRUSTED_WITH_CAVEATS` / `UNTRUSTED`) | Flags incomplete days (e.g. `bad_day` 502s), store coordinate aliases (`S03`/`S07`), and single-day SERP redirects. Missing combos are never imputed as zero. |
+| **Ask-Box (`askbox.py`)** | **Two-step Text-to-SQL grounding** (`mode=ro`, `SELECT`-only) | The LLM never invents numbers from prompt context. It writes a read-only `SELECT` query, executes it on `quickshelf.db`, synthesizes the answer from the returned rows, and exposes an expandable **"Verify Answer (SQL & Raw Data)"** drawer. |
 
 ---
 
-## Author
+## What Was Left Out (and Why)
 
-**Keshav Jindal**  
-B.Tech CSE, MAIT Delhi (2027) | CGPA 7.78  
-Prev: AI SWE @ Visa, AI SWE Voice AI @ Atlys  
-GitHub: https://github.com/Keshavgg  
-LinkedIn: https://www.linkedin.com/in/keshav-jindal-ai
+1. **Price & discount elasticity modeling:** `price` and `mrp` are stored in `serp_items`, but the morning page focuses on visibility, organic/paid split, and stockouts so a brand manager can scan it in 30 seconds.
+2. **External charting / frontend frameworks:** Used inline SVG + vanilla JS so the entire app runs with zero build steps or CDN dependencies.
+3. **Authentication & automated Slack/email alerts:** Out of scope for a single-brand local morning brief.
+
+---
+
+## Scaling to `40 stores × 150 keywords × 4 times a day`
+
+At **40 × 150 = 6,000 combos per run** (~18,000 page requests × 4 runs/day = **72,000+ requests/day**, plus retries):
+
+1. **Async Distributed Workers:** Replace `ThreadPoolExecutor` with `asyncio` (`httpx`) workers behind a task queue (Temporal / Celery + Redis) sharded by city/proxy pool, with per-edge-POP rate-limiters so a 429 on one store doesn't stall all 40 stores.
+2. **Database & Partitioning:** Move from SQLite to **PostgreSQL (or ClickHouse) + S3** for raw JSON payload archival. Partition `serp_items` by `(crawl_date, run_slot)` where `run_slot` captures intra-day snapshots (`06:00`, `12:00`, `18:00`, `22:00`) to detect mid-day stockouts and ad-budget exhaustion.
+3. **Materialized Rollups:** Pre-compute daily/slot `brand_keyword_metrics` and `brand_store_metrics` tables at the end of each crawl run so the Morning Brief and Ask-Box query aggregated tables (<50ms) rather than scanning millions of raw SERP rows.
+4. **Automated Trust Gates & Paging:** Run `checks.py` as a DAG gate (Airflow/Prefect) before refreshing materialized views; page on-call if coverage drops below 95% or if a store-redirect anomaly persists across slots.
+
+---
+
+## Where I Disagreed With the AI's Code
+
+1. **Hardcoded `MONTHLY_SEARCHES`:** The AI initially hardcoded the 12 keyword search volumes inside `analyse.py` instead of reading them from `/v1/keywords` (and later SQLite `keywords`). I challenged this and refactored it to fetch dynamically from the API/DB.
+2. **Breaking out on silent soft-errors:** In the first crawler version, when QuickShelf returned `200 OK` with `results: []` and no `total` key, the AI logged a warning and `break`ed out of the combo — silently losing valid pages. I changed `crawler.py` to treat a missing `total` field as a retryable soft error just like HTTP 500/502.
+3. **JSONL + Static Markdown vs. Resumable SQLite + Web Ask-Box:** The initial pass only wrote a flat `.jsonl` dump and a static `.md` file without resume checkpoints, SQLite storage, or an interactive Ask-Box. We replaced the pipeline with SQLite WAL checkpoints, pre-display trust checks, and a grounded Text-to-SQL web dashboard.
