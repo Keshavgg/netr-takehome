@@ -1,10 +1,36 @@
-# Netr Founding Engineer Take-Home — Peakfuel QuickShelf Pipeline (Part 2)
+# Netr Founding Engineer Take-Home — Zepto Crawl (Part 1) & Peakfuel QuickShelf Pipeline (Part 2)
 
 Built with **Python 3.10+ standard library only** (`sqlite3`, `http.server`, `urllib`, `concurrent.futures`) — **zero `pip install` required**.
 
 ---
 
-## How to Run
+## Part 1: Real Zepto Crawl (3 Bengaluru Localities × 10 Keywords)
+
+Located in [`part1_zepto/`](part1_zepto/):
+- [`part1_zepto/zepto_search_results.csv`](part1_zepto/zepto_search_results.csv) — **888 product rows** across Koramangala (560095), Whitefield (560066), and Yelahanka (560064) × 10 keywords (`protein bar`, `muesli`, `peanut butter`, `greek yogurt`, `dark chocolate`, `chips`, `energy drink`, `ice cream`, `paneer`, `cold coffee`).
+- [`part1_zepto/raw_responses/`](part1_zepto/raw_responses/) — All 30 raw JSON responses captured from Zepto's internal BFF gateway (`bff-gateway.zepto.com/search-federator-service/api/v1/search`).
+- [`part1_zepto/zepto_crawler.py`](part1_zepto/zepto_crawler.py) — Reusable stdlib crawler. Requires fresh session headers (`ZEPTO_COOKIE`, `ZEPTO_XSRF_TOKEN`, `ZEPTO_CSRF_SECRET`, `ZEPTO_REQUEST_SIG`) from a browser DevTools session to pass AWS WAF.
+- [`part1_zepto/parse_to_csv.py`](part1_zepto/parse_to_csv.py) — Parses `raw_responses/*.json` into `zepto_search_results.csv`.
+- [`part1_zepto/ZEPTO_WRITEUP.md`](part1_zepto/ZEPTO_WRITEUP.md) — Half-page write-up on endpoint discovery, AWS WAF handling, store ID resolution (including the Yelahanka → Koramangala dark-store fallback), data verification, and limitations.
+
+### Running Part 1
+```bash
+cd part1_zepto
+
+# Re-generate CSV from saved raw JSONs:
+python3 parse_to_csv.py
+
+# Or run a fresh crawl with browser-captured session tokens:
+export ZEPTO_COOKIE="aws-waf-token=...; _session=..."
+export ZEPTO_XSRF_TOKEN="..."
+export ZEPTO_CSRF_SECRET="..."
+export ZEPTO_REQUEST_SIG="..."
+python3 zepto_crawler.py
+```
+
+---
+
+## Part 2: Peakfuel QuickShelf Pipeline
 
 ### 1. Start the QuickShelf Mock Platform
 ```bash
